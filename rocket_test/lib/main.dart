@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 
-// --- BLE constants matching the firmware ---
 final Guid kServiceUuid = Guid('6E400001-B5A3-F393-E0A9-E50E24DCCA9E');
 final Guid kCharUuid    = Guid('6E400002-B5A3-F393-E0A9-E50E24DCCA9E');
 const String kCarName   = 'RocketLeague_Car';
@@ -39,7 +38,6 @@ class ControllerScreen extends StatefulWidget {
 }
 
 class _ControllerScreenState extends State<ControllerScreen> {
-  // ---- game state ----
   double knobX = 100;
   double knobY = 100;
   int speed = 0;
@@ -47,7 +45,6 @@ class _ControllerScreenState extends State<ControllerScreen> {
   int boostFuel = 100;
   bool isBoosting = false;
 
-  // ---- BLE state ----
   BluetoothDevice? connectedDevice;
   BluetoothCharacteristic? writeChar;
   bool isConnected = false;
@@ -81,25 +78,17 @@ class _ControllerScreenState extends State<ControllerScreen> {
     ].request();
   }
 
-  // -------------- BLE Logic --------------
-
   Future<void> _startScan() async {
-    // 1. Wait for Bluetooth to be ready (fixes CBManagerStateUnknown)
     await FlutterBluePlus.adapterState.where((s) => s == BluetoothAdapterState.on).first;
-
     setState(() {
       foundCars.clear();
       isScanning = true;
     });
-
-    // 2. Listen for results
     _scanSub?.cancel();
     _scanSub = FlutterBluePlus.scanResults.listen((results) {
       for (final r in results) {
-        // Broad search: Check for name OR Service UUID
         final hasName = r.advertisementData.localName == kCarName || r.device.platformName == kCarName;
         final hasService = r.advertisementData.serviceUuids.contains(kServiceUuid);
-
         if (hasName || hasService) {
           if (!foundCars.any((x) => x.device.remoteId == r.device.remoteId)) {
             setState(() => foundCars.add(r));
@@ -107,14 +96,11 @@ class _ControllerScreenState extends State<ControllerScreen> {
         }
       }
     });
-
-    // 3. Start the actual scan
     try {
       await FlutterBluePlus.startScan(timeout: const Duration(seconds: 10));
     } catch (e) {
       _toast("Scan Error: $e");
     }
-
     await Future.delayed(const Duration(seconds: 10));
     if (mounted) setState(() => isScanning = false);
   }
@@ -127,7 +113,6 @@ class _ControllerScreenState extends State<ControllerScreen> {
       _toast('Connect failed: $e');
       return;
     }
-
     _connSub?.cancel();
     _connSub = device.connectionState.listen((s) {
       final connected = s == BluetoothConnectionState.connected;
@@ -140,7 +125,6 @@ class _ControllerScreenState extends State<ControllerScreen> {
         _loop = null;
       }
     });
-
     final services = await device.discoverServices();
     for (final svc in services) {
       if (svc.uuid == kServiceUuid) {
@@ -152,14 +136,13 @@ class _ControllerScreenState extends State<ControllerScreen> {
         }
       }
     }
-
     if (writeChar == null) {
       _toast('Car control characteristic not found');
       await device.disconnect();
     }
   }
 
-  Future<void> _disconnect() async {
+  void _disconnect() async {
     _loop?.cancel();
     await connectedDevice?.disconnect();
     setState(() {
@@ -173,32 +156,36 @@ class _ControllerScreenState extends State<ControllerScreen> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
-  // -------------- The Game Loop (20 FPS) --------------
-
   void _tick() {
     if (isBoosting && boostFuel > 0) {
       targetSpeed = 255;
-      boostFuel -= 2; // Adjusted drain rate
+      boostFuel -= 4; 
       if (boostFuel <= 0) {
         boostFuel = 0;
         isBoosting = false;
       }
     } else {
-      // Mapping joystick Y (0..200) to Speed (0..255)
-      targetSpeed = ((100 - knobY) * 2.55).round().clamp(0, 255);
+      double verticalInput = 100 - knobY; 
+      if (verticalInput > 5) {
+        targetSpeed = verticalInput.round().clamp(0, 100);
+      } else if (verticalInput < -5) {
+        targetSpeed = -50;
+      } else {
+        targetSpeed = 0;
+      }
       if (boostFuel < 100) boostFuel += 1;
     }
 
-    // Smooth ramping
     if (speed < targetSpeed) {
-      speed = min(speed + 5, targetSpeed);
+      speed = min(speed + 10, targetSpeed);
     } else if (speed > targetSpeed) {
-      speed = max(speed - 10, targetSpeed);
+      speed = max(speed - 4, targetSpeed); 
     }
 
     if (isConnected && writeChar != null) {
-      // Mapping joystick X (0..200) to Steering Angle (60..120)
-      final angle = (120 - (knobX * 0.3)).round().clamp(60, 120);
+      // UPDATED MATH: Centers at 100 instead of 90
+      // When knobX is 100 (center), angle = 130 - 30 = 100
+      final angle = (130 - (knobX * 0.3)).round().clamp(70, 130);
       final cmd = 'V${speed}|A${angle}\n';
       writeChar!.write(cmd.codeUnits, withoutResponse: true).catchError((e) => print(e));
     }
@@ -209,8 +196,6 @@ class _ControllerScreenState extends State<ControllerScreen> {
     if (boostFuel > 20) setState(() => isBoosting = true);
   }
   void _onBoostUp() => setState(() => isBoosting = false);
-
-  // -------------- UI Building --------------
 
   @override
   Widget build(BuildContext context) {
@@ -240,7 +225,7 @@ class _ControllerScreenState extends State<ControllerScreen> {
         child: Stack(
           children: [
             Positioned(
-              left: knobX - 25, top: knobY - 25,
+              left: knobX - 40, top: knobY - 40,
               child: GestureDetector(
                 onPanUpdate: (d) {
                   setState(() {
@@ -250,8 +235,12 @@ class _ControllerScreenState extends State<ControllerScreen> {
                 },
                 onPanEnd: (_) => setState(() { knobX = 100; knobY = 100; }),
                 child: Container(
-                  width: 50, height: 50,
-                  decoration: const BoxDecoration(color: Colors.cyan, shape: BoxShape.circle),
+                  width: 80, height: 80,
+                  decoration: const BoxDecoration(
+                    color: Colors.cyan, 
+                    shape: BoxShape.circle,
+                    boxShadow: [BoxShadow(color: Colors.black45, blurRadius: 10)],
+                  ),
                 ),
               ),
             ),
@@ -302,14 +291,16 @@ class _ControllerScreenState extends State<ControllerScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: [
-              // Fuel Bar
               Container(
                 width: 20, height: 100,
                 color: Colors.black,
                 alignment: Alignment.bottomCenter,
-                child: Container(width: 20, height: boostFuel.toDouble(), color: Colors.orange),
+                child: Container(
+                  width: 20, 
+                  height: boostFuel.toDouble(), 
+                  color: Colors.orange
+                ),
               ),
-              // Boost Button
               GestureDetector(
                 onTapDown: (_) => _onBoostDown(),
                 onTapUp: (_) => _onBoostUp(),
